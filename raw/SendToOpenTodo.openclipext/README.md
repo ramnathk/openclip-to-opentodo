@@ -21,4 +21,4 @@ One line: turns the selected text into a task in your OpenTodo Inbox on your own
 - `jq` (built into macOS 15 and later; otherwise `brew install jq`).
 - Accounts with end-to-end encryption can't receive tasks this way.
 
-The selected text is sent only to the server you configure.
+The selected text is sent only to the server you configure. Proxy settings are not used.

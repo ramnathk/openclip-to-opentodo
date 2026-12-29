@@ -114,89 +114,10 @@ end-to-end-encrypted accounts (server answers 409 `encryption_enabled`; its mess
 Notes: `minOpenClipVersion` 1.1.0 is for localized dictionaries (AGENTS.md §7b). Toast messages come
 from the script and are English only (acceptable; matches YouTubeThumbnail).
 
-## 4. `send.sh` (verbatim)
+## 4. `send.sh`
 
-```zsh
-#!/bin/zsh
-# Send to OpenTodo: POST the selection as a new Inbox task (first line = title, rest = description).
-# Shell + curl, not openclip.fetch: fetch blocks localhost/LAN, where self-hosted servers usually live.
-set -u
-
-CURL=/usr/bin/curl
-JQ=""
-for c in /usr/bin/jq /opt/homebrew/bin/jq /usr/local/bin/jq; do
-  [[ -x "$c" ]] && { JQ="$c"; break; }
-done
-
-toast() { # toast <style> <message> -> one JSON toast effect on stdout, then stop
-  if [[ -n "$JQ" ]]; then
-    "$JQ" -nc --arg s "$1" --arg m "$2" '{type: "toast", message: $m, style: $s}'
-  else # only reached for the "jq missing" message, which is plain ASCII
-    printf '{"type":"toast","message":"%s","style":"%s"}\n' "$2" "$1"
-  fi
-  exit 0
-}
-
-[[ -n "$JQ" ]] || toast error "jq is required. Install it with: brew install jq"
-
-server="${OPENCLIP_OPTION_SERVER:-}"
-token="${OPENCLIP_OPTION_TOKEN:-}"
-if [[ -z "$token" && -r "$HOME/.openclip/secrets.json" ]]; then
-  # shortcut: assumes secrets.json is a flat {key: value} map; drop if the host always injects secret env vars
-  token="$("$JQ" -r --arg k "action.${OPENCLIP_ACTION_ID:-}.option.token" '.[$k] // empty' "$HOME/.openclip/secrets.json" 2>/dev/null)"
-fi
-
-server="${server//[[:space:]]/}"
-while [[ "$server" == */ ]]; do server="${server%/}"; done
-server="${server%/api/v1}"
-[[ "$server" =~ '^https?://[^/]+' ]] || toast error "Set the OpenTodo server URL (e.g. http://localhost:8080) in the extension options."
-token="${token//[[:space:]]/}"
-[[ -n "$token" ]] || toast error "Set an OpenTodo API token in the extension options."
-[[ "$token" =~ '^[A-Za-z0-9._~+/=-]+$' ]] || toast error "The API token contains invalid characters."
-
-body="$(printf '%s' "${OPENCLIP_TEXT:-}" | "$JQ" -Rsc '
-  gsub("\r\n?"; "\n") | split("\n") as $l
-  | ([$l | to_entries[] | select(.value | test("\\S"))][0]) as $f
-  | if $f == null then empty else
-      ($f.value | gsub("^\\s+|\\s+$"; "")) as $t
-      | ($l[$f.key + 1:] | join("\n") | gsub("^\\s*\\n|\\s+$"; "")) as $rest
-      | if ($t | length) > 500
-        then {title: ($t[0:499] + "…"), description: ([$t, $rest] | map(select(length > 0)) | join("\n"))}
-        else {title: $t} + (if ($rest | length) > 0 then {description: $rest} else {} end)
-        end
-    end')"
-[[ -n "$body" ]] || toast error "Select some text to send to OpenTodo."
-
-resp="$(mktemp "${TMPDIR:-/tmp}/opentodo.XXXXXX")"
-trap 'rm -f "$resp"' EXIT
-
-# Token via header file (not argv) so it never shows in `ps`.
-code="$(printf '%s' "$body" | "$CURL" -sS --max-time 20 -o "$resp" -w '%{http_code}' \
-  -X POST "$server/api/v1/tasks" \
-  -H 'Content-Type: application/json' -H 'Accept: application/json' \
-  -H @<(printf 'Authorization: Bearer %s\n' "$token") \
-  --data-binary @- 2>/dev/null)" || toast error "Could not reach OpenTodo at $server"
-
-case "$code" in
-  2??) toast success "Added to OpenTodo: $("$JQ" -r '.title[0:60]' <<<"$body")" ;;
-  401) toast error "OpenTodo rejected the API token (401). Check the token in the extension options." ;;
-  *)   msg="$("$JQ" -r '.error.message // empty' "$resp" 2>/dev/null)"
-       toast error "OpenTodo error $code${msg:+: $msg}" ;;
-esac
-```
-
-Behaviour summary (each line ends in one toast, exit 0):
-
-| Case | Toast |
-| --- | --- |
-| no jq | error "jq is required…" |
-| server blank / no `http(s)://` | error "Set the OpenTodo server URL…" |
-| token blank / bad chars | error "Set an OpenTodo API token…" / "…invalid characters." |
-| selection blank | error "Select some text…" |
-| curl fails (refused, DNS, timeout, TLS) | error "Could not reach OpenTodo at <server>" |
-| 2xx | success "Added to OpenTodo: <title, 60 chars>" |
-| 401 | error "OpenTodo rejected the API token (401)…" |
-| other | error "OpenTodo error <code>: <error.message>" (message omitted if body is not OpenTodo JSON) |
+See [raw/SendToOpenTodo.openclipext/send.sh](raw/SendToOpenTodo.openclipext/send.sh). Behaviour and
+toasts are specified in [REQUIREMENTS.md](REQUIREMENTS.md).
 
 ## 5. `README.md` outline (end-user only; no repo paths or scripts)
 
@@ -224,80 +145,14 @@ One line: turns the selected text into a task in your OpenTodo Inbox on your own
 - `jq` (built into macOS 15 and later; otherwise `brew install jq`).
 - Accounts with end-to-end encryption can't receive tasks this way.
 
-The selected text is sent only to the server you configure.
+The selected text is sent only to the server you configure. Proxy settings are not used.
 ```
 
 ## 6. Test plan
 
 1. `./scripts/validate.sh raw/SendToOpenTodo.openclipext` → `✓ Valid`. Also `zsh -n raw/SendToOpenTodo.openclipext/send.sh` and `test -x` on it.
-2. Fake server test: add `scripts/test-send-to-opentodo.sh` (repo tests live in `scripts/test-*`), content below. Run it; it must print `all passed`.
+2. Fake server test: add `scripts/test-send-to-opentodo.sh` (repo tests live in `scripts/test-*`), see that file. Run it; it must print `all passed`.
 3. Manual in OpenClip (`./scripts/install.sh raw/SendToOpenTodo.openclipext`): first run with no options opens the config sheet; set a real `http://localhost:…` server + token; select multi-line text → success toast, task in Inbox. **Verify once that the secret reaches the script** (task gets created). If it does not, the `secrets.json` fallback in `send.sh` is the path in use; check its format and fix or remove that block.
-
-```zsh
-#!/bin/zsh
-# Runs send.sh against a fake OpenTodo on 127.0.0.1 and checks request + toast.
-set -eu
-DIR="$(cd "$(dirname "$0")/.." && pwd)"
-SEND="$DIR/raw/SendToOpenTodo.openclipext/send.sh"
-WORK="$(mktemp -d)"; PORT=8765; REQ="$WORK/req.json"
-cat > "$WORK/fake.py" <<'PY'
-import json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-class H(BaseHTTPRequestHandler):
-    def do_POST(self):
-        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        json.dump({"path": self.path, "auth": self.headers.get("Authorization"), "body": body.decode()}, open(sys.argv[2], "w"))
-        auth = self.headers.get("Authorization")
-        if auth == "Bearer ot_500":
-            self.send_response(500); self.end_headers(); self.wfile.write(b"boom"); return
-        if self.path != "/api/v1/tasks": code, out = 404, {"error": {"code": "not_found", "message": "unknown API route"}}
-        elif auth != "Bearer ot_good": code, out = 401, {"error": {"code": "unauthorized", "message": "invalid token"}}
-        else: code, out = 201, dict(json.loads(body), id="t1")
-        data = json.dumps(out).encode()
-        self.send_response(code); self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data))); self.end_headers(); self.wfile.write(data)
-    def log_message(self, *a): pass
-HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
-PY
-python3 -I "$WORK/fake.py" $PORT "$REQ" & PID=$!
-trap 'kill $PID 2>/dev/null; rm -rf "$WORK" /tmp/opentodo-pwned' EXIT
-sleep 1
-run() { env -i HOME="$WORK" TMPDIR="$WORK" OPENCLIP_OPTION_SERVER="$1" OPENCLIP_OPTION_TOKEN="$2" OPENCLIP_TEXT="$3" "$SEND"; }
-check() { [[ "$1" == "$2" ]] || { print -r -- "FAIL $3: got $1 want $2"; exit 1; } }
-U="http://127.0.0.1:$PORT"
-
-# multi-line + trailing slashes
-out="$(run "$U//" ot_good $'  Buy milk  \r\n\r\nTwo litres\n  dark green\n\n')"
-check "$(jq -r .style <<<"$out")" success multiline-toast
-check "$(jq -r .path "$REQ")" /api/v1/tasks path
-check "$(jq -r .auth "$REQ")" "Bearer ot_good" auth
-check "$(jq -c '.body|fromjson' "$REQ")" '{"title":"Buy milk","description":"Two litres\n  dark green"}' body
-
-# hostile text, /api/v1 suffix in URL
-evil=$'"; $(touch /tmp/opentodo-pwned) `id` \'\\ 🎉\x01\nnote "q"'
-out="$(run "$U/api/v1/" ot_good "$evil")"
-check "$(jq -r .style <<<"$out")" success evil-toast
-check "$(jq -r '.body|fromjson|.title' "$REQ")" "${evil%%$'\n'*}" evil-title
-[[ ! -e /tmp/opentodo-pwned ]] || { print FAIL injection; exit 1; }
-
-# single line, no description key
-run "$U" ot_good "just a title" >/dev/null
-check "$(jq -c '.body|fromjson' "$REQ")" '{"title":"just a title"}' single
-
-# long title
-run "$U" ot_good "$(printf 'a%.0s' {1..600})" >/dev/null
-check "$(jq -c '.body|fromjson|[(.title|length),(.description|length)]' "$REQ")" '[500,600]' long
-
-# errors
-check "$(run "$U" ot_bad x | jq -r .message)" "OpenTodo rejected the API token (401). Check the token in the extension options." 401
-check "$(run "$U" ot_500 x | jq -r .message)" "OpenTodo error 500" 500
-check "$(run http://127.0.0.1:9 ot_good x | jq -r .style)" error unreachable
-check "$(run "$U" ot_good $' \n\t\n' | jq -r .message)" "Select some text to send to OpenTodo." blank
-check "$(run localhost:$PORT ot_good x | jq -r .style)" error no-scheme
-check "$(run "$U" $'ot_good\nX-Evil: 1' x | jq -r .message)" "The API token contains invalid characters." header-injection
-check "$(run "$U" '' x | jq -r .style)" error no-token
-print "all passed"
-```
 
 Optional sanity curl against a real server (same request the script makes):
 

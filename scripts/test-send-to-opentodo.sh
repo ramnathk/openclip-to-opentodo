@@ -14,6 +14,9 @@ class H(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization")
         if auth == "Bearer ot_500":
             self.send_response(500); self.end_headers(); self.wfile.write(b"boom"); return
+        if auth == "Bearer ot_drop": return
+        if auth == "Bearer ot_html":
+            self.send_response(200); self.end_headers(); self.wfile.write(b"<html>login</html>"); return
         if self.path != "/api/v1/tasks": code, out = 404, {"error": {"code": "not_found", "message": "unknown API route"}}
         elif auth != "Bearer ot_good": code, out = 401, {"error": {"code": "unauthorized", "message": "invalid token"}}
         else: code, out = 201, dict(json.loads(body), id="t1")
@@ -60,4 +63,27 @@ check "$(run "$U" ot_good $' \n\t\n' | jq -r .message)" "Select some text to sen
 check "$(run localhost:$PORT ot_good x | jq -r .style)" error no-scheme
 check "$(run "$U" $'ot_good\nX-Evil: 1' x | jq -r .message)" "The API token contains invalid characters." header-injection
 check "$(run "$U" '' x | jq -r .style)" error no-token
+# only a reply with a task id is success; a dropped reply may have created the task
+check "$(run "$U" ot_html x | jq -r .style)" error html-200
+check "$(run "$U" ot_drop x | jq -r .message)" "No reply from OpenTodo. The task may have been created; check the Inbox before retrying." dropped
+
+# bad URLs send nothing
+rm -f "$REQ"
+for bad in "$U/?a=b" "$U/#x" "http://bob:pw@127.0.0.1:$PORT"; do
+  check "$(run "$bad" ot_good x | jq -r .style)" error "url $bad"
+done
+[[ ! -e "$REQ" ]] || { print FAIL bad-url-sent; exit 1; }
+
+# proxy settings and ~/.curlrc are ignored
+print 'proxy = "http://127.0.0.1:9"' > "$WORK/.curlrc"
+out="$(env -i HOME="$WORK" TMPDIR="$WORK" http_proxy=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9 \
+  OPENCLIP_OPTION_SERVER="$U" OPENCLIP_OPTION_TOKEN=ot_good OPENCLIP_TEXT=x "$SEND")"
+check "$(jq -r .style <<<"$out")" success no-proxy
+rm "$WORK/.curlrc"
+
+# CR-only endings, ellipsis
+run "$U" ot_good $'a\rb' >/dev/null
+check "$(jq -c '.body|fromjson' "$REQ")" '{"title":"a","description":"b"}' cr
+run "$U" ot_good "$(printf 'a%.0s' {1..600})" >/dev/null
+check "$(jq -r '.body|fromjson|.title[-2:]' "$REQ")" 'a…' ellipsis
 print "all passed"

@@ -30,7 +30,8 @@ fi
 server="${server//[[:space:]]/}"
 while [[ "$server" == */ ]]; do server="${server%/}"; done
 server="${server%/api/v1}"
-[[ "$server" =~ '^https?://[^/]+' ]] || toast error "Set the OpenTodo server URL (e.g. http://localhost:8080) in the extension options."
+# No user:password@ (it would show in toasts), no ?query or #fragment (they would swallow the API path).
+[[ "$server" =~ '^https?://[^/@?#]+(/[^?#]*)?$' ]] || toast error "Set the OpenTodo server URL (e.g. http://localhost:8080) in the extension options."
 token="${token//[[:space:]]/}"
 [[ -n "$token" ]] || toast error "Set an OpenTodo API token in the extension options."
 [[ "$token" =~ '^[A-Za-z0-9._~+/=-]+$' ]] || toast error "The API token contains invalid characters."
@@ -48,18 +49,26 @@ body="$(printf '%s' "${OPENCLIP_TEXT:-}" | "$JQ" -Rsc '
     end')"
 [[ -n "$body" ]] || toast error "Select some text to send to OpenTodo."
 
-resp="$(mktemp "${TMPDIR:-/tmp}/opentodo.XXXXXX")"
+resp="$(mktemp "${TMPDIR:-/tmp}/opentodo.XXXXXX")" || toast error "Could not create a temporary file."
 trap 'rm -f "$resp"' EXIT
 
 # Token via header file (not argv) so it never shows in `ps`.
-code="$(printf '%s' "$body" | "$CURL" -sS --max-time 20 -o "$resp" -w '%{http_code}' \
+# -q (must be first) ignores ~/.curlrc; with --noproxy the token and text only go to the configured server.
+code="$(printf '%s' "$body" | "$CURL" -q --noproxy '*' -sS --max-time 20 -o "$resp" -w '%{http_code}' \
   -X POST "$server/api/v1/tasks" \
   -H 'Content-Type: application/json' -H 'Accept: application/json' \
   -H @<(printf 'Authorization: Bearer %s\n' "$token") \
-  --data-binary @- 2>/dev/null)" || toast error "Could not reach OpenTodo at $server"
+  --data-binary @- 2>/dev/null)"
+case $? in
+  0) ;;
+  28|52|56) toast error "No reply from OpenTodo. The task may have been created; check the Inbox before retrying." ;;
+  *) toast error "Could not reach OpenTodo at $server" ;;
+esac
 
 case "$code" in
-  2??) toast success "Added to OpenTodo: $("$JQ" -r '.title[0:60]' <<<"$body")" ;;
+  2??) # a login page or captive portal can answer 200; only a created task has an id
+       "$JQ" -e '.id? // empty' "$resp" >/dev/null 2>&1 || toast error "Unexpected reply ($code). Is the server URL right? The task was not confirmed."
+       toast success "Added to OpenTodo: $("$JQ" -r '.title[0:60]' <<<"$body")" ;;
   401) toast error "OpenTodo rejected the API token (401). Check the token in the extension options." ;;
   *)   msg="$("$JQ" -r '.error.message // empty' "$resp" 2>/dev/null)"
        toast error "OpenTodo error $code${msg:+: $msg}" ;;
